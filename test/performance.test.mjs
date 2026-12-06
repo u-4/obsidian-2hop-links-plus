@@ -16,6 +16,11 @@ import {
   LinkSignatureTracker,
 } from "../src/linkSignature.ts";
 import { buildRelatedPages, LARGE_GROUP_SIZE } from "../src/cosenseRelated.ts";
+import {
+  computeLinkRanks,
+  LinkRankCache,
+  normalizeLinkRank,
+} from "../src/linkRank.ts";
 import { LinkIndex } from "../src/linkIndex.ts";
 import {
   clearBodySearchMemoryCache,
@@ -607,11 +612,17 @@ test("sort menu exposes every order and marks only the temporary current value",
 
   assert.deepEqual(
     entries.map((entry) => entry.label),
-    ["Related", "Modified", "Created", "Most linked", "Title"]
+    ["Related", "Ranked (PageRank)", "Modified", "Created", "Most linked", "Title"]
   );
   assert.deepEqual(
     entries.filter((entry) => entry.isCurrent).map((entry) => entry.value),
     ["modifiedDesc"]
+  );
+
+  const rankedEntries = getSortMenuEntries("ranked");
+  assert.deepEqual(
+    rankedEntries.filter((entry) => entry.isCurrent).map((entry) => entry.value),
+    ["ranked"]
   );
 });
 
@@ -1941,4 +1952,261 @@ test("SeparatePaneView skips resolved events when no relevant metadata changed",
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(gathers, 2, "relevant resolved event refreshes the side pane");
   await view.onClose();
+});
+
+test("computeLinkRanks ranks hubs higher, weakens daily notes, bridges unresolved links, and demotes downFolders", () => {
+  const resolvedLinks = {
+    "A.md": { "Hub.md": 1 },
+    "B.md": { "Hub.md": 1 },
+    "C.md": { "Hub.md": 1 },
+    "Daily/2026-01-01.md": { "DailyTarget.md": 1 },
+    "Regular.md": { "RegularTarget.md": 1 },
+    "04_Archives/OldHub.md": {},
+    "D.md": { "04_Archives/OldHub.md": 1 },
+    "E.md": { "04_Archives/OldHub.md": 1 },
+    "F.md": { "04_Archives/OldHub.md": 1 },
+    "Bridge1.md": {},
+    "Bridge2.md": {},
+    "Isolated.md": {},
+  };
+  const unresolvedLinks = {
+    "Bridge1.md": { "SharedMissing": 1 },
+    "Bridge2.md": { "SharedMissing": 1 },
+  };
+  const { ranks, maxRank } = computeLinkRanks(resolvedLinks, unresolvedLinks, {
+    weakSources: (path) => path.startsWith("Daily/"),
+    downFolders: ["04_Archives"],
+  });
+
+  assert.ok(maxRank > 0);
+  assert.ok(
+    ranks.get("Hub.md") > ranks.get("A.md"),
+    "hub with incoming links outranks leaf"
+  );
+  assert.ok(
+    ranks.get("RegularTarget.md") > ranks.get("DailyTarget.md"),
+    "a vote from a regular note outweighs a vote from a daily note"
+  );
+  assert.ok(
+    ranks.get("Hub.md") > ranks.get("04_Archives/OldHub.md") * 5,
+    "downFolders keep only a tenth of their final PageRank"
+  );
+  assert.ok(
+    ranks.get("Bridge1.md") > ranks.get("Isolated.md"),
+    "notes sharing an unresolved link reinforce each other"
+  );
+  assert.equal(normalizeLinkRank(0, maxRank), 0);
+  assert.equal(normalizeLinkRank(maxRank, maxRank), 1);
+  const midNorm = normalizeLinkRank(maxRank / 10, maxRank);
+  assert.ok(midNorm > 0.1 && midNorm < 1, "log compression keeps mid-rank notes competitive");
+});
+
+test("LinkRankCache reuses ranks until graph size, config, or explicit invalidation changes", () => {
+  const { app, notes, rebuild } = createLinkedApp({
+    A: { links: ["B"] },
+    B: { links: [] },
+    "Daily/2026-01-01": { links: ["B"] },
+  });
+  app.internalPlugins = {
+    plugins: { "daily-notes": { instance: { options: { folder: "Daily" } } } },
+  };
+  const cache = new LinkRankCache();
+  const opts = { rankWeakDaily: true, rankDownFolders: ["04_Archives"] };
+
+  const first = cache.get(app, opts);
+  assert.equal(cache.get(app, opts), first, "clean cache returns same object");
+
+  cache.markDirty();
+  assert.equal(
+    cache.get(app, opts),
+    first,
+    "dirty cache with unchanged graph size within TTL stays reused"
+  );
+
+  notes.B.links.push("A");
+  rebuild();
+  cache.markDirty();
+  const afterEdgeAdd = cache.get(app, opts);
+  assert.notEqual(afterEdgeAdd, first, "graph size change triggers recompute");
+
+  const withDifferentOpts = cache.get(app, {
+    rankWeakDaily: false,
+    rankDownFolders: ["04_Archives"],
+  });
+  assert.notEqual(withDifferentOpts, afterEdgeAdd, "config change triggers recompute");
+
+  cache.invalidate();
+  const afterInvalidate = cache.get(app, {
+    rankWeakDaily: false,
+    rankDownFolders: ["04_Archives"],
+  });
+  assert.notEqual(afterInvalidate, withDifferentOpts, "invalidate clears cache");
+});
+
+test("ranked sort keeps outgoing links above backlinks, demotes daily/archive notes, and prefers rare shared links", () => {
+  const { app, files } = createLinkedApp({
+    Active: { links: ["OutNormal", "Daily/2026-01-01", "RareHub", "CommonHub"] },
+    OutNormal: { links: [], mtime: 100 },
+    "Daily/2026-01-01": { links: ["Active"], mtime: 900 },
+    BackHeavy: { links: ["Active", "RareHub", "CommonHub"], mtime: 950 },
+    BackRegular: { links: ["Active", "RareHub"], mtime: 500 },
+    BackCommonOnly: { links: ["Active", "CommonHub"], mtime: 990 },
+    "Daily/2026-01-02": { links: ["Active", "RareHub", "CommonHub"], mtime: 999 },
+    "04_Archives/OldBack": { links: ["Active", "RareHub"], mtime: 998 },
+    RareHub: { links: [] },
+    CommonHub: { links: [] },
+    TwoHopRare: { links: ["RareHub"], mtime: 100 },
+    "Daily/2026-01-03": { links: ["RareHub"], mtime: 999 },
+    "04_Archives/OldTwoHop": { links: ["RareHub"], mtime: 998 },
+    Noise1: { links: ["CommonHub"] },
+    Noise2: { links: ["CommonHub"] },
+    Noise3: { links: ["CommonHub"] },
+    Noise4: { links: ["CommonHub"] },
+    Noise5: { links: ["CommonHub"] },
+  });
+  app.internalPlugins = {
+    plugins: { "daily-notes": { instance: { options: { folder: "Daily" } } } },
+  };
+  const index = new LinkIndex(app);
+  index.ensureFresh();
+
+  const headwords = ["OutNormal", "Daily/2026-01-01", "RareHub", "CommonHub"].map(
+    (name) => ({ key: `p:${name}.md`, linkText: name, path: `${name}.md` })
+  );
+  const { ranks, maxRank } = computeLinkRanks(
+    app.metadataCache.resolvedLinks,
+    app.metadataCache.unresolvedLinks,
+    {
+      weakSources: (path) => path.startsWith("Daily/"),
+      downFolders: ["04_Archives"],
+    }
+  );
+  const result = buildRelatedPages({
+    activePath: "Active.md",
+    headwords,
+    linkTo: headwords.map((h) => h.path),
+    linkFrom: [
+      "Daily/2026-01-01.md",
+      "BackHeavy.md",
+      "BackRegular.md",
+      "BackCommonOnly.md",
+      "Daily/2026-01-02.md",
+      "04_Archives/OldBack.md",
+    ],
+    sourcesOf: (key) => index.sourcesOf(key),
+    outKeysOf: (path) => index.outKeysOf(path),
+    orderedKeysOf: (path) => index.orderedKeysOf(files.get(path)),
+    ranking: {
+      rankNormOf: (path) => normalizeLinkRank(ranks.get(path) ?? 0, maxRank),
+      keyDegreeOf: (key) => index.sourcesOf(key).size,
+      isDaily: (path) => path.startsWith("Daily/"),
+      isDown: (path) => path.startsWith("04_Archives/"),
+    },
+    infoOf: (path) => ({
+      title: path.replace(/\.md$/, ""),
+      mtime: files.get(path)?.stat.mtime ?? 0,
+      ctime: 0,
+      linked: index.linkedCount(path),
+    }),
+    isExcluded: () => false,
+    sortOrder: "ranked",
+  });
+
+  const linkOrder = result.links.map((p) => p.path);
+  const idx = (path) => linkOrder.indexOf(path);
+  assert.ok(
+    idx("OutNormal.md") < idx("Daily/2026-01-01.md"),
+    "regular outgoing link stays ahead of daily outgoing link"
+  );
+  assert.ok(
+    idx("Daily/2026-01-01.md") < idx("BackHeavy.md"),
+    "all outgoing links stay ahead of backlinks-only notes"
+  );
+  assert.ok(
+    idx("BackHeavy.md") < idx("BackRegular.md"),
+    "more shared links wins within regular backlinks"
+  );
+  assert.ok(
+    idx("BackRegular.md") < idx("BackCommonOnly.md"),
+    "rarer shared link (Adamic-Adar) beats newer note sharing only a common hub"
+  );
+  assert.ok(
+    idx("BackCommonOnly.md") < idx("Daily/2026-01-02.md") &&
+      idx("BackCommonOnly.md") < idx("04_Archives/OldBack.md"),
+    "regular backlinks stay ahead of daily and archive backlinks"
+  );
+
+  const rareGroup = result.groups.find((g) => g.headword.path === "RareHub.md");
+  assert.ok(rareGroup);
+  const groupOrder = rareGroup.pages.map((p) => p.path);
+  assert.equal(
+    groupOrder[0],
+    "TwoHopRare.md",
+    "regular 2-hop note stays ahead of daily and archive notes in the same group"
+  );
+});
+
+test("Links supports switching between related and ranked without altering related results", async () => {
+  const { app, files } = createLinkedApp({
+    Active: { links: ["Topic"], tags: ["shared"] },
+    Topic: { links: [], mtime: 100 },
+    "Daily/2026-01-01": { links: ["Active"], tags: ["shared"], mtime: 999 },
+    RegularBack: { links: ["Active"], mtime: 100 },
+    "04_Archives/OldTag": { links: [], tags: ["shared"], mtime: 999 },
+    RegularTag: { links: [], tags: ["shared"], mtime: 100 },
+  });
+  app.internalPlugins = {
+    plugins: { "daily-notes": { instance: { options: { folder: "Daily" } } } },
+  };
+
+  const relatedLinks = new Links(
+    app,
+    createSettings({ sortOrder: "related", showTagsLinks: true })
+  );
+  const relatedRes = await relatedLinks.gatherTwoHopLinks(files.get("Active.md"));
+  assert.deepEqual(
+    titlesOf(relatedRes.links),
+    ["Topic", "Daily/2026-01-01", "RegularBack"],
+    "related order keeps newest backlink ahead of older backlink"
+  );
+
+  const rankedLinks = new Links(
+    app,
+    createSettings({ sortOrder: "ranked", showTagsLinks: true })
+  );
+  const rankedRes = await rankedLinks.gatherTwoHopLinks(files.get("Active.md"));
+  assert.deepEqual(
+    titlesOf(rankedRes.links),
+    ["Topic", "RegularBack", "Daily/2026-01-01"],
+    "ranked order demotes daily backlink below regular backlink"
+  );
+  assert.deepEqual(
+    titlesOf(rankedRes.tagLinksList[0].fileEntities),
+    ["RegularTag", "04_Archives/OldTag"],
+    "ranked order demotes archive note below regular note in Tags section"
+  );
+
+  const hoverRanked = rankedLinks.getHoverLinks(files.get("Active.md"), "Topic.md");
+  assert.deepEqual(
+    titlesOf(hoverRanked),
+    ["RegularBack", "Daily/2026-01-01"],
+    "hover links follow ranked order"
+  );
+
+  const backlinksRanked = rankedLinks.getBacklinkEntities(files.get("Active.md"));
+  assert.deepEqual(
+    titlesOf(backlinksRanked),
+    ["RegularBack", "Daily/2026-01-01"],
+    "title-strip backlinks follow ranked order"
+  );
+
+  // Turning off rankWeakDaily restores daily note parity after cache invalidation.
+  rankedLinks.settings = { ...rankedLinks.settings, rankWeakDaily: false };
+  rankedLinks.invalidateRankCache();
+  const unweakened = await rankedLinks.gatherTwoHopLinks(files.get("Active.md"));
+  assert.deepEqual(
+    titlesOf(unweakened.links),
+    ["Topic", "Daily/2026-01-01", "RegularBack"],
+    "disabling rankWeakDaily stops demoting daily notes"
+  );
 });

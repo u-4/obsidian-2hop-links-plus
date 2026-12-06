@@ -26,6 +26,8 @@ export interface TwohopPluginSettings {
   frontmatterPropertyKeyAsTitle: string;
   popupTrigger: "mod" | "hover";
   popupCardsPosition: "above" | "below" | "auto";
+  rankWeakDaily: boolean;
+  rankDownFolders: string[];
   [key: string]: boolean | string | string[] | number | undefined;
 }
 
@@ -60,6 +62,31 @@ export class TwohopSettingTab extends PluginSettingTab {
       "sortOrder",
       SORT_ORDER_OPTIONS
     );
+    this.createToggleSetting(
+      "Ranked: reduce weight of daily notes",
+      "When using Ranked (PageRank) order, links from the Daily Notes folder pass on 25% weight and daily notes sort below regular notes.",
+      "rankWeakDaily"
+    );
+    new Setting(containerEl)
+      .setName("Ranked: folders to sort lower")
+      .setDesc(
+        "Comma-separated folders sorted lower in Ranked (PageRank) order (such as completed projects or archives)."
+      )
+      .addText((text) => {
+        text.setValue((this.plugin.settings.rankDownFolders ?? []).join(", "));
+        text.inputEl.addEventListener("blur", async (event) => {
+          this.plugin.settings.rankDownFolders = (
+            event.target as HTMLInputElement
+          ).value
+            .split(",")
+            .map((folder) => folder.trim().replace(/\/+$/, ""))
+            .filter(Boolean)
+            .slice(0, 50);
+          this.plugin.links.invalidateRankCache();
+          await saveSettings(this.plugin);
+          await this.plugin.updateTwoHopLinksView();
+        });
+      });
     this.createDropdownSetting(
       "Light preview trigger",
       "How the light preview with related cards opens over cards and note links (on devices with a mouse or trackpad).",
@@ -147,6 +174,9 @@ export class TwohopSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         toggle.setValue(!!this.plugin.settings[key]).onChange(async (value) => {
           this.plugin.settings[key] = value;
+          if (key === "rankWeakDaily") {
+            this.plugin.links.invalidateRankCache();
+          }
           await saveSettings(this.plugin);
           this.plugin.updateTwoHopLinksView();
           if (key === "showTwoHopLinksInSeparatePane") {

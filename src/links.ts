@@ -14,9 +14,16 @@ import {
   compareRelatedPages,
   Headword,
   PageInfo,
+  RankingContext,
   RelatedPage,
   relatedPageSteps,
 } from "./cosenseRelated";
+import {
+  dailyFolderOf,
+  inFolders,
+  LinkRankCache,
+  normalizeLinkRank,
+} from "./linkRank";
 import {
   expandTags,
   fileLinkKey,
@@ -165,6 +172,7 @@ export class Links {
   app: App;
   settings: TwohopPluginSettings;
   private readonly linkIndex: LinkIndex;
+  private readonly rankCache = new LinkRankCache();
   private canvasRevision = 0;
   private readonly dependencies = new WeakMap<
     GatheredLinks,
@@ -198,16 +206,24 @@ export class Links {
   /** Obsidian re-resolved this note's links. */
   markLinksDirty(path: string): void {
     this.linkIndex.markDirty(path);
+    this.rankCache.markDirty();
   }
 
   /** Anything may have changed (a folder was renamed). */
   markAllLinksDirty(): void {
     this.linkIndex.markAllDirty();
+    this.rankCache.markDirty();
+  }
+
+  invalidateRankCache(): void {
+    this.rankCache.invalidate();
+    this.resultCache.clear();
   }
 
   /** A note was created; returns the change to check results against. */
   noteCreated(path: string): MetadataChange {
     this.linkIndex.noteCreated(path);
+    this.rankCache.markDirty();
     const file = this.getFile(path);
     return this.describeChange(
       path,
@@ -221,6 +237,7 @@ export class Links {
     // Described first, while the index still knows what the note linked to.
     const change = this.describeChange(path, null, true);
     this.linkIndex.noteDeleted(path);
+    this.rankCache.markDirty();
     return change;
   }
 
@@ -439,6 +456,26 @@ export class Links {
     this.lastGatherMs = 0;
   }
 
+  private createRankingContext(): RankingContext | undefined {
+    if (this.settings.sortOrder !== "ranked") return undefined;
+    const rankWeakDaily = this.settings.rankWeakDaily !== false;
+    const rankDownFolders = Array.isArray(this.settings.rankDownFolders)
+      ? this.settings.rankDownFolders
+      : [];
+    const { ranks, maxRank } = this.rankCache.get(this.app, {
+      rankWeakDaily,
+      rankDownFolders,
+    });
+    const daily = rankWeakDaily ? dailyFolderOf(this.app) : null;
+    return {
+      rankNormOf: (path) => normalizeLinkRank(ranks.get(path) ?? 0, maxRank),
+      keyDegreeOf: (key) => this.linkIndex.sourcesOf(key).size,
+      isDaily: (path) => Boolean(daily && path.startsWith(daily)),
+      isDown: (path) =>
+        rankDownFolders.length > 0 && inFolders(path, rankDownFolders),
+    };
+  }
+
   private createGatherKey(activeFile: TFile | null): string {
     const settingsKey = JSON.stringify({
       sortOrder: this.settings.sortOrder,
@@ -447,6 +484,14 @@ export class Links {
       enableDuplicateRemoval: this.settings.enableDuplicateRemoval,
       showBackwardConnectedLinks: this.settings.showBackwardConnectedLinks,
       showTagsLinks: this.settings.showTagsLinks,
+      rankWeakDaily:
+        this.settings.sortOrder === "ranked"
+          ? this.settings.rankWeakDaily !== false
+          : undefined,
+      rankDownFolders:
+        this.settings.sortOrder === "ranked"
+          ? this.settings.rankDownFolders ?? []
+          : undefined,
     });
     // Metadata changes drop the cached results they can alter, so text-only
     // edits and unrelated notes keep them.
@@ -642,6 +687,7 @@ export class Links {
       }
     }
 
+    const ranking = this.createRankingContext();
     const result = await runStepsCooperatively(
       relatedPageSteps({
         activePath: activeFile.path,
@@ -658,6 +704,7 @@ export class Links {
             ? this.linkIndex.orderedKeysOf(file)
             : [];
         },
+        ranking,
         infoOf: (path) => this.getPageInfo(path),
         isExcluded: (path) =>
           shouldExcludePath(path, this.settings.excludePaths),
@@ -725,6 +772,7 @@ export class Links {
     ) ?? []) {
       linkFrom.add(path);
     }
+    const ranking = this.createRankingContext();
     const result = buildRelatedPages({
       activePath: file.path,
       headwords,
@@ -740,6 +788,7 @@ export class Links {
           ? this.linkIndex.orderedKeysOf(target)
           : [];
       },
+      ranking,
       infoOf: (path) => this.getPageInfo(path),
       isExcluded: (path) =>
         path === excludePath ||
@@ -760,6 +809,7 @@ export class Links {
       linkFrom.add(path);
     }
     const headwords = this.getHeadwords(file);
+    const ranking = this.createRankingContext();
     const result = buildRelatedPages({
       activePath: file.path,
       headwords,
@@ -773,6 +823,7 @@ export class Links {
           ? this.linkIndex.orderedKeysOf(target)
           : [];
       },
+      ranking,
       infoOf: (path) => this.getPageInfo(path),
       isExcluded: (path) => shouldExcludePath(path, this.settings.excludePaths),
       sortOrder: this.settings.sortOrder,
@@ -881,6 +932,7 @@ export class Links {
     if (activeTags.length === 0) {
       return [];
     }
+    const ranking = this.createRankingContext();
     const compare = compareRelatedPages(
       this.settings.sortOrder === "related"
         ? "modifiedDesc"
@@ -897,12 +949,17 @@ export class Links {
         if (this.settings.enableDuplicateRemoval && shownPaths.has(path)) {
           continue;
         }
+        const tagScore = ranking
+          ? (1 + ranking.rankNormOf(path)) *
+            (ranking.isDaily(path) ? 0.3 : 1) *
+            (ranking.isDown(path) ? 0.25 : 1)
+          : 0;
         pages.push({
           path,
           ...this.getPageInfo(path),
           linkTo: false,
           linkFrom: false,
-          score: 0,
+          score: tagScore,
         });
       }
       if (pages.length === 0) continue;

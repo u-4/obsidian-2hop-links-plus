@@ -1,6 +1,7 @@
-// The same choices as Cosense's related-page sort menu.
+// The same choices as Cosense's related-page sort menu, plus Ranked (PageRank).
 export const SORT_ORDER_OPTIONS = {
   related: "Related",
+  ranked: "Ranked (PageRank)",
   modifiedDesc: "Modified",
   createdDesc: "Created",
   mostLinkedDesc: "Most linked",

@@ -24,6 +24,8 @@ export const DEFAULT_SETTINGS: TwohopPluginSettings = {
   frontmatterPropertyKeyAsTitle: "",
   popupTrigger: "mod",
   popupCardsPosition: "above",
+  rankWeakDaily: true,
+  rankDownFolders: ["04_Archives", "90_象の墓場"],
 };
 
 export async function loadSettings(
@@ -38,6 +40,14 @@ export async function loadSettings(
   for (const removedKey of REMOVED_SETTING_KEYS) {
     delete settings[removedKey];
   }
+  settings.rankWeakDaily = data?.rankWeakDaily !== false;
+  settings.rankDownFolders = Array.isArray(data?.rankDownFolders)
+    ? data.rankDownFolders
+        .filter((folder: unknown): folder is string => typeof folder === "string")
+        .map((folder: string) => folder.trim().replace(/\/+$/, ""))
+        .filter(Boolean)
+        .slice(0, 50)
+    : [...DEFAULT_SETTINGS.rankDownFolders];
   settings.sortOrder = migrateSortOrder(data?.sortOrder);
   if (
     !Number.isFinite(settings.refreshDebounceMs) ||

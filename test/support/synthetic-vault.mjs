@@ -130,6 +130,8 @@ export function createSettings(overrides = {}) {
     includeBodyInCardSearch: false,
     refreshDebounceMs: 200,
     frontmatterPropertyKeyAsTitle: "",
+    rankWeakDaily: true,
+    rankDownFolders: ["04_Archives", "90_象の墓場"],
     ...overrides,
   };
 }

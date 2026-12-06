@@ -56,6 +56,15 @@ export interface RelatedResult {
   newLinks: Headword[];
 }
 
+export interface RankingContext {
+  /** Log-normalized PageRank in [0, 1] for a note path. */
+  rankNormOf: (path: string) => number;
+  /** Number of notes linking to a link key (used for Adamic-Adar rarity weight). */
+  keyDegreeOf: (key: string) => number;
+  isDaily: (path: string) => boolean;
+  isDown: (path: string) => boolean;
+}
+
 export interface RelatedInput {
   activePath: string;
   headwords: Headword[];
@@ -66,6 +75,8 @@ export interface RelatedInput {
   orderedKeysOf: (path: string) => readonly string[];
   /** Unordered link keys of a page, when already indexed. */
   outKeysOf?: (path: string) => ReadonlySet<string>;
+  /** Ranking inputs used when sortOrder is "ranked". */
+  ranking?: RankingContext;
   infoOf: (path: string) => PageInfo;
   isExcluded: (path: string) => boolean;
   sortOrder: SortOrder;
@@ -78,6 +89,7 @@ export function compareRelatedPages(
     a.title.localeCompare(b.title) || a.path.localeCompare(b.path);
   switch (sortOrder) {
     case "related":
+    case "ranked":
       return (a, b) => b.score - a.score || b.mtime - a.mtime || byTitle(a, b);
     case "modifiedDesc":
       return (a, b) => b.mtime - a.mtime || byTitle(a, b);
@@ -136,12 +148,72 @@ export function* relatedPageSteps(input: RelatedInput): Steps<RelatedResult> {
         score:
           input.sortOrder === "related"
             ? relatedScore(path, isLinkTo, isLinkFrom)
+            : input.sortOrder === "ranked"
+            ? rankedScore(path, isLinkTo, isLinkFrom)
             : 0,
       };
       pages.set(path, page);
     }
     return page;
   };
+
+  /**
+   * Plan C (refined): preserves the direct-link hierarchy (outgoing links
+   * before backlinks-only), demotes daily and archive notes, and orders within
+   * each tier by rare shared-link overlap (Adamic-Adar) + log-compressed
+   * unified PageRank.
+   */
+  function rankedScore(
+    path: string,
+    isLinkTo: boolean,
+    isLinkFrom: boolean
+  ): number {
+    const ranking = input.ranking;
+    let aa = 0;
+    if (input.outKeysOf) {
+      const outKeys = input.outKeysOf(path);
+      cost += outKeys.size;
+      if (outKeys.size <= headwordRank.size) {
+        for (const key of outKeys) {
+          if (headwordRank.has(key)) {
+            const deg = Math.max(1, ranking?.keyDegreeOf(key) ?? 1);
+            aa += 1 / Math.log2(2 + deg);
+          }
+        }
+      } else {
+        for (const key of headwordRank.keys()) {
+          if (outKeys.has(key)) {
+            const deg = Math.max(1, ranking?.keyDegreeOf(key) ?? 1);
+            aa += 1 / Math.log2(2 + deg);
+          }
+        }
+      }
+    } else {
+      const seen = new Set<string>();
+      const keys = input.orderedKeysOf(path);
+      cost += keys.length;
+      for (const key of keys) {
+        if (!headwordRank.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        const deg = Math.max(1, ranking?.keyDegreeOf(key) ?? 1);
+        aa += 1 / Math.log2(2 + deg);
+      }
+    }
+    const daily = ranking?.isDaily(path) ?? false;
+    const down = ranking?.isDown(path) ?? false;
+    const mult = (daily ? 0.3 : 1.0) * (down ? 0.25 : 1.0);
+    const aaTerm = Math.min(aa * 1.5, 2.5);
+    const prTerm = (ranking?.rankNormOf(path) ?? 0) * 1.2;
+    if (isLinkTo) {
+      // Regular outgoing links always stay above backlinks-only notes;
+      // outgoing links to daily/archive notes sit just below regular ones.
+      const tier = daily || down ? 20 : 30;
+      const mutualBonus = isLinkFrom ? 0.4 : 0;
+      return tier + (mutualBonus + aaTerm + prTerm) * (daily || down ? mult : 1);
+    }
+    const tier = daily || down ? 0 : 10;
+    return tier + (1.0 + aaTerm + prTerm) * mult;
+  }
 
   function relatedScore(
     path: string,
