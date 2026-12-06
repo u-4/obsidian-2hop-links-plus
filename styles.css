@@ -354,9 +354,6 @@ body:not(.zoom-off)
 
 .twohop-links-results-body {
   overflow-anchor: none;
-}
-
-.twohop-links-results-body {
   display: flow-root;
 }
 

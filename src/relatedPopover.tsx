@@ -228,6 +228,7 @@ export class RelatedPopover {
     this.lastClientX = event.clientX;
     this.lastClientY = event.clientY;
     this.lastPointerDoc = (event.target as Node | null)?.ownerDocument ?? null;
+    if (!this.hovered && this.stack.length === 0) return;
     // The browser also reports a move when content scrolls or shifts under a
     // still pointer (for example when a new popup scrolls to its highlighted
     // line). Only a change of the pointer's screen position counts.
