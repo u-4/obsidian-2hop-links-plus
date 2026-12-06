@@ -10,6 +10,7 @@ export const MAX_BODY_SEARCH_BYTES = 2 * 1000 * 1000;
 export const MAX_BODY_SEARCH_CHARS = 500000;
 export const MAX_BODY_SEARCH_CACHE_ENTRIES = 300;
 export const MAX_BODY_SEARCH_CACHE_CHARS = 20_000_000;
+const BODY_SEARCH_CONCURRENCY = 4;
 
 interface BodySearchCacheEntry {
   mtime: number;
@@ -18,6 +19,7 @@ interface BodySearchCacheEntry {
 }
 
 const bodySearchTextCache = new Map<string, BodySearchCacheEntry>();
+let bodySearchCachedChars = 0;
 
 interface VisibleCardSearchEntityParams {
   showLinks: boolean;
@@ -74,6 +76,8 @@ export interface BodySearchPersistence {
   getMany(paths: string[]): Promise<Map<string, StoredBodyText>>;
   /** Stores a text; failures are ignored. */
   put(path: string, entry: StoredBodyText): void;
+  /** Stores multiple texts in one transaction; failures are ignored. */
+  putMany?(entries: Array<{ path: string; entry: StoredBodyText }>): void;
   /** The stored texts were used again (keeps them from being pruned). */
   touch(paths: string[]): void;
   close(): void;
@@ -135,11 +139,27 @@ export async function populateBodySearchTexts(
     if (used.length > 0) persistence.touch(used);
   }
 
-  for (const file of unread) {
-    bodyTextByPath.set(
-      file.path,
-      await readBodySearchText(app, file, persistence)
-    );
+  const toPersist: Array<{ path: string; entry: StoredBodyText }> = [];
+  if (unread.length > 0) {
+    let nextIndex = 0;
+    const workerCount = Math.min(BODY_SEARCH_CONCURRENCY, unread.length);
+    const worker = async () => {
+      while (nextIndex < unread.length) {
+        const file = unread[nextIndex++];
+        const text = await readBodySearchText(app, file, toPersist);
+        bodyTextByPath.set(file.path, text);
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, worker));
+    if (persistence && toPersist.length > 0) {
+      if (persistence.putMany) {
+        persistence.putMany(toPersist);
+      } else {
+        for (const item of toPersist) {
+          persistence.put(item.path, item.entry);
+        }
+      }
+    }
   }
 
   for (const [entity, file] of fileOfEntity) {
@@ -150,6 +170,7 @@ export async function populateBodySearchTexts(
 /** Forgets the in-memory texts (the stored ones stay). */
 export function clearBodySearchMemoryCache(): void {
   bodySearchTextCache.clear();
+  bodySearchCachedChars = 0;
 }
 
 function resolveEntityFile(app: App, entity: FileEntity): TFile | null {
@@ -180,24 +201,31 @@ function memoryBodySearchText(file: TFile): string | undefined {
     return cached.text;
   }
   if (cached) {
+    bodySearchCachedChars -= cached.text.length;
     bodySearchTextCache.delete(file.path);
   }
   return undefined;
 }
 
 function rememberBodySearchText(file: TFile, text: string): void {
+  const previous = bodySearchTextCache.get(file.path);
+  if (previous) {
+    bodySearchCachedChars -= previous.text.length;
+    bodySearchTextCache.delete(file.path);
+  }
   bodySearchTextCache.set(file.path, {
     mtime: file.stat.mtime,
     size: file.stat.size,
     text,
   });
+  bodySearchCachedChars += text.length;
   pruneBodySearchCache();
 }
 
 async function readBodySearchText(
   app: App,
   file: TFile,
-  persistence: BodySearchPersistence | null
+  toPersist: Array<{ path: string; entry: StoredBodyText }>
 ): Promise<string> {
   try {
     const content = await app.vault.cachedRead(file);
@@ -205,34 +233,36 @@ async function readBodySearchText(
       .replace(/^(.*\n)?---[\s\S]*?---\n?/m, " ")
       .slice(0, MAX_BODY_SEARCH_CHARS);
     rememberBodySearchText(file, text);
-    persistence?.put(file.path, {
-      mtime: file.stat.mtime,
-      size: file.stat.size,
-      text,
+    toPersist.push({
+      path: file.path,
+      entry: {
+        mtime: file.stat.mtime,
+        size: file.stat.size,
+        text,
+      },
     });
     return text;
   } catch (error) {
     console.debug("Could not read body search text", file.path, error);
-    bodySearchTextCache.delete(file.path);
+    const previous = bodySearchTextCache.get(file.path);
+    if (previous) {
+      bodySearchCachedChars -= previous.text.length;
+      bodySearchTextCache.delete(file.path);
+    }
     return "";
   }
 }
 
 function pruneBodySearchCache(): void {
-  let cachedChars = 0;
-  for (const entry of bodySearchTextCache.values()) {
-    cachedChars += entry.text.length;
-  }
-
   while (
     bodySearchTextCache.size > MAX_BODY_SEARCH_CACHE_ENTRIES ||
-    cachedChars > MAX_BODY_SEARCH_CACHE_CHARS
+    bodySearchCachedChars > MAX_BODY_SEARCH_CACHE_CHARS
   ) {
     const oldestEntry = bodySearchTextCache.entries().next().value;
     if (!oldestEntry) break;
 
     const [oldestPath, entry] = oldestEntry;
     bodySearchTextCache.delete(oldestPath);
-    cachedChars -= entry.text.length;
+    bodySearchCachedChars -= entry.text.length;
   }
 }

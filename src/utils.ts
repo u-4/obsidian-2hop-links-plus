@@ -1,11 +1,13 @@
-// is there a better way to get link text?
 export function filePathToLinkText(path: string): string {
-  return path.replace(/\.md$/, "").replace(/.*\//, "");
+  const slash = path.lastIndexOf("/");
+  const name = slash >= 0 ? path.slice(slash + 1) : path;
+  return name.endsWith(".md") ? name.slice(0, -3) : name;
 }
 
 // Remove block reference. e.g. `[[somefile#^7e8e5f]]`
 export function removeBlockReference(src: string): string {
-  return src.replace(/#.*$/, "");
+  const hash = src.indexOf("#");
+  return hash >= 0 ? src.slice(0, hash) : src;
 }
 
 export function shouldExcludePath(

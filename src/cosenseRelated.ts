@@ -64,6 +64,8 @@ export interface RelatedInput {
   sourcesOf: (key: string) => Iterable<string>;
   /** Link keys of a page in its own note order (used by the Related order). */
   orderedKeysOf: (path: string) => readonly string[];
+  /** Unordered link keys of a page, when already indexed. */
+  outKeysOf?: (path: string) => ReadonlySet<string>;
   infoOf: (path: string) => PageInfo;
   isExcluded: (path: string) => boolean;
   sortOrder: SortOrder;
@@ -149,22 +151,61 @@ export function* relatedPageSteps(input: RelatedInput): Steps<RelatedResult> {
     let firstRank: number | null = null;
     let relations = 0;
     if (isLinkTo) {
-      firstRank ??= 0;
+      firstRank = 0;
       relations++;
     }
     if (isLinkFrom) {
-      firstRank ??= 1;
+      if (firstRank === null) firstRank = 1;
       relations++;
     }
-    const counted = new Set<string>();
-    const keys = input.orderedKeysOf(path);
-    cost += keys.length;
-    for (const key of keys) {
-      const rank = headwordRank.get(key);
-      if (rank === undefined || counted.has(key)) continue;
-      counted.add(key);
-      firstRank ??= 2 + rank;
-      relations++;
+    if (input.outKeysOf) {
+      const outKeys = input.outKeysOf(path);
+      cost += outKeys.size;
+      let sharedCount = 0;
+      let onlyRank = -1;
+      if (outKeys.size <= headwordRank.size) {
+        for (const key of outKeys) {
+          const rank = headwordRank.get(key);
+          if (rank !== undefined) {
+            sharedCount++;
+            onlyRank = rank;
+          }
+        }
+      } else {
+        for (const [key, rank] of headwordRank) {
+          if (outKeys.has(key)) {
+            sharedCount++;
+            onlyRank = rank;
+          }
+        }
+      }
+      relations += sharedCount;
+      if (firstRank === null) {
+        if (sharedCount === 1) {
+          firstRank = 2 + onlyRank;
+        } else if (sharedCount >= 2) {
+          const ordered = input.orderedKeysOf(path);
+          cost += ordered.length;
+          for (const key of ordered) {
+            const rank = headwordRank.get(key);
+            if (rank !== undefined) {
+              firstRank = 2 + rank;
+              break;
+            }
+          }
+        }
+      }
+    } else {
+      const counted = new Set<string>();
+      const keys = input.orderedKeysOf(path);
+      cost += keys.length;
+      for (const key of keys) {
+        const rank = headwordRank.get(key);
+        if (rank === undefined || counted.has(key)) continue;
+        counted.add(key);
+        firstRank ??= 2 + rank;
+        relations++;
+      }
     }
     return firstRank === null
       ? 0

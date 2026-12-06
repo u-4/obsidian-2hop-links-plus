@@ -18,6 +18,62 @@ interface LinkViewProps {
 // Start reading a card's excerpt a little before it scrolls into view.
 const PREVIEW_ROOT_MARGIN = "200px";
 
+type ViewportCallback = (isIntersecting: boolean) => void;
+
+interface SharedViewportObserver {
+  observer: IntersectionObserver;
+  callbacks: Map<Element, ViewportCallback>;
+}
+
+const sharedViewportObservers = new WeakMap<Window, SharedViewportObserver>();
+const coarsePointerByWindow = new WeakMap<Window, boolean>();
+
+function isCoarsePointer(win: Window): boolean {
+  const cached = coarsePointerByWindow.get(win);
+  if (cached !== undefined) return cached;
+  const matches = win.matchMedia?.("(pointer: coarse)").matches ?? false;
+  coarsePointerByWindow.set(win, matches);
+  return matches;
+}
+
+function observeCardViewport(
+  ownerWindow: Window & typeof globalThis,
+  element: Element,
+  callback: ViewportCallback
+): () => void {
+  let shared = sharedViewportObservers.get(ownerWindow);
+  if (!shared) {
+    const callbacks = new Map<Element, ViewportCallback>();
+    const observer = new ownerWindow.IntersectionObserver(
+      (entries: IntersectionObserverEntry[]) => {
+        for (const entry of entries) {
+          if (entry.target) {
+            callbacks.get(entry.target)?.(entry.isIntersecting);
+          } else if (callbacks.size === 1) {
+            for (const cb of callbacks.values()) cb(entry.isIntersecting);
+          }
+        }
+      },
+      { rootMargin: PREVIEW_ROOT_MARGIN }
+    );
+    shared = { observer, callbacks };
+    sharedViewportObservers.set(ownerWindow, shared);
+  }
+  shared.callbacks.set(element, callback);
+  shared.observer.observe(element);
+  return () => {
+    const current = sharedViewportObservers.get(ownerWindow);
+    if (!current || !current.callbacks.delete(element)) return;
+    if (typeof current.observer.unobserve === "function") {
+      current.observer.unobserve(element);
+    }
+    if (current.callbacks.size === 0) {
+      current.observer.disconnect();
+      sharedViewportObservers.delete(ownerWindow);
+    }
+  };
+}
+
 interface LinkViewState {
   preview: CardPreview | null;
   isNearViewport: boolean;
@@ -36,7 +92,7 @@ export default class LinkView extends React.Component<
 > {
   private abortController: AbortController | null = null;
   private readonly cardRef = React.createRef<HTMLDivElement>();
-  private observer: IntersectionObserver | null = null;
+  private unobserveViewport: (() => void) | null = null;
   private isNearViewport = false;
   private imageLease: { path: string; lease: ThumbnailLease } | null = null;
   isMobile: boolean;
@@ -53,7 +109,7 @@ export default class LinkView extends React.Component<
       dragging: false,
       touchStart: 0,
     };
-    this.isMobile = window.matchMedia("(pointer: coarse)").matches;
+    this.isMobile = isCoarsePointer(window);
   }
 
   componentDidMount(): void {
@@ -80,7 +136,8 @@ export default class LinkView extends React.Component<
 
   componentWillUnmount(): void {
     this.abortController?.abort();
-    this.observer?.disconnect();
+    this.unobserveViewport?.();
+    this.unobserveViewport = null;
     this.releaseImage(false);
   }
 
@@ -148,19 +205,18 @@ export default class LinkView extends React.Component<
       this.setState({ isNearViewport: true });
       return;
     }
-    this.observer = new ownerWindow.IntersectionObserver(
-      (entries) => {
-        const isNear = entries.some((entry) => entry.isIntersecting);
+    this.unobserveViewport = observeCardViewport(
+      ownerWindow,
+      element,
+      (isNear) => {
         if (isNear === this.isNearViewport) return;
         this.isNearViewport = isNear;
         this.setState({ isNearViewport: isNear });
         if (isNear && this.state.preview === null) {
           void this.loadPreview();
         }
-      },
-      { rootMargin: PREVIEW_ROOT_MARGIN }
+      }
     );
-    this.observer.observe(element);
   }
 
   private fileEntityKey(fileEntity = this.props.fileEntity): string {

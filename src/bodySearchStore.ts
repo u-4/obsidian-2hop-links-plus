@@ -69,19 +69,30 @@ export class IndexedDbBodySearchStore implements BodySearchPersistence {
   }
 
   put(path: string, entry: StoredBodyText): void {
+    this.putMany([{ path, entry }]);
+  }
+
+  putMany(entries: Array<{ path: string; entry: StoredBodyText }>): void {
+    if (entries.length === 0) return;
     void this.write(async (database) => {
-      const key = this.keyOf(path);
       const transaction = database.transaction([TEXTS, USES], "readwrite");
-      const record: TextRecord = { key, ...entry };
-      const use: UseRecord = {
-        key,
-        chars: entry.text.length,
-        usedAt: Date.now(),
-      };
-      transaction.objectStore(TEXTS).put(record);
-      transaction.objectStore(USES).put(use);
+      const texts = transaction.objectStore(TEXTS);
+      const uses = transaction.objectStore(USES);
+      const now = Date.now();
+      for (const { path, entry } of entries) {
+        const key = this.keyOf(path);
+        const record: TextRecord = { key, ...entry };
+        const use: UseRecord = {
+          key,
+          chars: entry.text.length,
+          usedAt: now,
+        };
+        texts.put(record);
+        uses.put(use);
+      }
       await transactionDone(transaction);
-      if (++this.putsSincePrune >= PRUNE_EVERY_PUTS) {
+      this.putsSincePrune += entries.length;
+      if (this.putsSincePrune >= PRUNE_EVERY_PUTS) {
         this.putsSincePrune = 0;
         await this.prune(database);
       }

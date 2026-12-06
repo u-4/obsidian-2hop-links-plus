@@ -57,6 +57,9 @@ export class SeparatePaneView extends ItemView {
 
       this.registerEvent(
         this.app.metadataCache.on("resolved", () => {
+          if (this.plugin.consumeSeparatePaneMetadataRefresh?.() === false) {
+            return;
+          }
           this.scheduleUpdate(true, METADATA_REFRESH_DEBOUNCE_MS);
         })
       );
@@ -139,8 +142,10 @@ export class SeparatePaneView extends ItemView {
 
       if (
         isForceUpdate ||
-        this.previousLinks.sort().join(",") !== currentLinks.sort().join(",") ||
-        this.previousTags.sort().join(",") !== currentTags.sort().join(",")
+        [...this.previousLinks].sort().join(",") !==
+          [...currentLinks].sort().join(",") ||
+        [...this.previousTags].sort().join(",") !==
+          [...currentTags].sort().join(",")
       ) {
         const sortOrder = this.plugin.prepareLinksForFile(activeFile);
         const generation = ++this.renderGeneration;

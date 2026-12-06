@@ -71,6 +71,9 @@ export default class TwohopLinksPlugin extends Plugin {
   }));
   private dataRevision = 0;
   private hasPendingMetadataRefresh = false;
+  private hasPendingSeparatePaneRefresh = false;
+  private modeSwitchTimer: ReturnType<typeof setTimeout> | null = null;
+  private navRecheckTimer: ReturnType<typeof setTimeout> | null = null;
   private lastGather: { key: string; result: GatheredLinks } | null = null;
   private displayed: ResultDependencies | null = null;
   readonly openFileEntity = this.openFile.bind(this);
@@ -230,7 +233,11 @@ export default class TwohopLinksPlugin extends Plugin {
         // Results are rendered only into the current mode's host, so a mode
         // switch needs a render; it reuses the last gathered result.
         // The new mode's host may not be in place yet when the event fires.
-        window.setTimeout(() => {
+        if (this.modeSwitchTimer !== null) {
+          clearTimeout(this.modeSwitchTimer);
+        }
+        this.modeSwitchTimer = setTimeout(() => {
+          this.modeSwitchTimer = null;
           if (this.isCurrentModeHostMissingResults()) {
             this.scheduleRefresh(false, 0);
           }
@@ -240,7 +247,13 @@ export default class TwohopLinksPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("file-open", async () => {
         // Once the new note is drawn, popups whose link went away close.
-        window.setTimeout(() => this.popover.recheckAfterNavigation(), 50);
+        if (this.navRecheckTimer !== null) {
+          clearTimeout(this.navRecheckTimer);
+        }
+        this.navRecheckTimer = setTimeout(() => {
+          this.navRecheckTimer = null;
+          this.popover.recheckAfterNavigation();
+        }, 50);
         await this.refreshTwohopLinks(this.app.workspace.activeLeaf);
       })
     );
@@ -272,6 +285,14 @@ export default class TwohopLinksPlugin extends Plugin {
 
   onunload(): void {
     this.isUnloaded = true;
+    if (this.modeSwitchTimer !== null) {
+      clearTimeout(this.modeSwitchTimer);
+      this.modeSwitchTimer = null;
+    }
+    if (this.navRecheckTimer !== null) {
+      clearTimeout(this.navRecheckTimer);
+      this.navRecheckTimer = null;
+    }
     this.markdownHostRetry.cancel();
     this.refreshTask.cancel();
     this.links.cancelPendingCalculations();
@@ -386,6 +407,15 @@ export default class TwohopLinksPlugin extends Plugin {
   private markDisplayedDataStale(): void {
     this.dataRevision++;
     this.hasPendingMetadataRefresh = true;
+    this.hasPendingSeparatePaneRefresh = true;
+  }
+
+  consumeSeparatePaneMetadataRefresh(): boolean {
+    if (!this.hasPendingSeparatePaneRefresh) {
+      return false;
+    }
+    this.hasPendingSeparatePaneRefresh = false;
+    return true;
   }
 
   /**

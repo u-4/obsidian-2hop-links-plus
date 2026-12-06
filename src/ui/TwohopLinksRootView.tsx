@@ -94,6 +94,22 @@ export default class TwohopLinksRootView extends React.Component<
   private activeSortMenu: Menu | null = null;
   private activeSortMenuScope: HTMLDivElement | null = null;
   private restoreSortFocusOnHide = true;
+  private filteredCache: {
+    links: FileEntity[];
+    newLinks: FileEntity[];
+    twoHopLinks: TwohopLink[];
+    tagLinksList: PropertiesLinks[];
+    showLinks: boolean;
+    showTwohopLinks: boolean;
+    showNewLinks: boolean;
+    showTagsLinks: boolean;
+    searchQuery: string;
+    includeBody: boolean;
+    filteredLinks: FileEntity[];
+    filteredNewLinks: FileEntity[];
+    filteredTwoHopLinks: TwohopLink[];
+    filteredTagLinksList: PropertiesLinks[];
+  } | null = null;
 
   constructor(props: TwohopLinksRootViewProps) {
     super(props);
@@ -393,7 +409,7 @@ export default class TwohopLinksRootView extends React.Component<
     }
     this.updateToolbarIcons();
     for (const ref of Object.values(this.loadMoreRefs)) {
-      if (ref.current) {
+      if (ref.current && !ref.current.firstChild) {
         setIcon(ref.current, "more-horizontal");
       }
     }
@@ -411,15 +427,80 @@ export default class TwohopLinksRootView extends React.Component<
   }
 
   private updateToolbarIcons(): void {
-    if (this.searchButtonRef.current) {
+    if (this.searchButtonRef.current && !this.searchButtonRef.current.firstChild) {
       setIcon(this.searchButtonRef.current, "search");
     }
-    if (this.settingsButtonRef.current) {
+    if (this.settingsButtonRef.current && !this.settingsButtonRef.current.firstChild) {
       setIcon(this.settingsButtonRef.current, "settings");
     }
-    if (this.sortButtonRef.current) {
+    if (this.sortButtonRef.current && !this.sortButtonRef.current.firstChild) {
       setIcon(this.sortButtonRef.current, "arrow-up-down");
     }
+  }
+
+  private getFilteredLists(): {
+    filteredLinks: FileEntity[];
+    filteredNewLinks: FileEntity[];
+    filteredTwoHopLinks: TwohopLink[];
+    filteredTagLinksList: PropertiesLinks[];
+  } {
+    const {
+      links,
+      newLinks,
+      twoHopLinks,
+      tagLinksList,
+      showLinks,
+      showTwohopLinks,
+      showNewLinks,
+      showTagsLinks,
+      app,
+    } = this.props;
+    const { searchQuery, includeBodyInSearchResults: includeBody } = this.state;
+    const cached = this.filteredCache;
+    if (
+      cached &&
+      cached.links === links &&
+      cached.newLinks === newLinks &&
+      cached.twoHopLinks === twoHopLinks &&
+      cached.tagLinksList === tagLinksList &&
+      cached.showLinks === showLinks &&
+      cached.showTwohopLinks === showTwohopLinks &&
+      cached.showNewLinks === showNewLinks &&
+      cached.showTagsLinks === showTagsLinks &&
+      cached.searchQuery === searchQuery &&
+      cached.includeBody === includeBody
+    ) {
+      return cached;
+    }
+    const filteredLinks = showLinks
+      ? filterFileEntities(app, links, searchQuery, includeBody)
+      : [];
+    const filteredNewLinks = showNewLinks
+      ? filterFileEntities(app, newLinks, searchQuery, includeBody)
+      : [];
+    const filteredTwoHopLinks = showTwohopLinks
+      ? filterTwoHopLinks(app, twoHopLinks, searchQuery, includeBody)
+      : [];
+    const filteredTagLinksList = showTagsLinks
+      ? filterPropertiesLinks(app, tagLinksList, searchQuery, includeBody)
+      : [];
+    this.filteredCache = {
+      links,
+      newLinks,
+      twoHopLinks,
+      tagLinksList,
+      showLinks,
+      showTwohopLinks,
+      showNewLinks,
+      showTagsLinks,
+      searchQuery,
+      includeBody,
+      filteredLinks,
+      filteredNewLinks,
+      filteredTwoHopLinks,
+      filteredTagLinksList,
+    };
+    return this.filteredCache;
   }
 
   render(): JSX.Element {
@@ -431,44 +512,17 @@ export default class TwohopLinksRootView extends React.Component<
       autoLoadTwoHopLinks,
     } = this.props;
     const { isLoaded } = this.state;
-    const includeBody = this.state.includeBodyInSearchResults;
     const currentSortLabel = SORT_ORDER_OPTIONS[this.props.sortOrder];
     const isTemporarySort = hasTemporarySortOverride(
       this.props.sortOrder,
       this.props.defaultSortOrder
     );
-    const filteredLinks = showLinks
-      ? filterFileEntities(
-          this.props.app,
-          this.props.links,
-          this.state.searchQuery,
-          includeBody
-        )
-      : [];
-    const filteredNewLinks = showNewLinks
-      ? filterFileEntities(
-          this.props.app,
-          this.props.newLinks,
-          this.state.searchQuery,
-          includeBody
-        )
-      : [];
-    const filteredTwoHopLinks = showTwohopLinks
-      ? filterTwoHopLinks(
-          this.props.app,
-          this.props.twoHopLinks,
-          this.state.searchQuery,
-          includeBody
-        )
-      : [];
-    const filteredTagLinksList = showTagsLinks
-      ? filterPropertiesLinks(
-          this.props.app,
-          this.props.tagLinksList,
-          this.state.searchQuery,
-          includeBody
-        )
-      : [];
+    const {
+      filteredLinks,
+      filteredNewLinks,
+      filteredTwoHopLinks,
+      filteredTagLinksList,
+    } = this.getFilteredLists();
 
     if (!autoLoadTwoHopLinks && !isLoaded) {
       return (

@@ -1764,3 +1764,181 @@ test("the title-bar button shows where it goes next", () => {
   const close = paneButtonState({ side: "left", showing: true });
   assert.deepEqual([close.icon, close.destination, close.isLit], ["x", "pane-close", true]);
 });
+
+test("lazy tag indexing skips vault tag scans when Tags links are off, then builds on demand", async () => {
+  const { app, files, counters } = createSyntheticApp({ fileCount: 200, linksPerFile: 4 });
+  const settings = createSettings({ showTagsLinks: false });
+  const links = new Links(app, settings);
+  await links.gatherTwoHopLinks(files[0]);
+  assert.ok(counters.getFileCache < 50, `expected <50 getFileCache calls, got ${counters.getFileCache}`);
+
+  links.settings = { ...settings, showTagsLinks: true };
+  links.invalidateMetadataCaches();
+  const before = counters.getFileCache;
+  await links.gatherTwoHopLinks(files[0]);
+  assert.ok(counters.getFileCache - before >= 200, "enabling Tags links scans file caches once");
+});
+
+test("related order with outKeysOf matches orderedKeysOf-only scoring on single and multi-shared 2-hop notes", () => {
+  const { app, files } = cosenseVault();
+  const index = new LinkIndex(app);
+  index.ensureFresh();
+  const headwords = ["B", "C", "Missing"].map((name) => ({
+    key: name === "Missing" ? "u:missing" : `p:${name}.md`,
+    linkText: name,
+    path: name === "Missing" ? null : `${name}.md`,
+  }));
+  let orderedCallsWithSet = 0;
+  const baseInput = {
+    activePath: "A.md",
+    headwords,
+    linkTo: ["B.md", "C.md"],
+    linkFrom: ["F.md"],
+    sourcesOf: (key) => index.sourcesOf(key),
+    orderedKeysOf: (path) => index.orderedKeysOf(files.get(path)),
+    infoOf: (path) => ({
+      title: path.replace(/\.md$/, ""),
+      mtime: files.get(path)?.stat.mtime ?? 0,
+      ctime: 0,
+      linked: index.linkedCount(path),
+    }),
+    isExcluded: () => false,
+    sortOrder: "related",
+  };
+  const reference = buildRelatedPages(baseInput);
+  const optimized = buildRelatedPages({
+    ...baseInput,
+    outKeysOf: (path) => index.outKeysOf(path),
+    orderedKeysOf: (path) => {
+      orderedCallsWithSet++;
+      return index.orderedKeysOf(files.get(path));
+    },
+  });
+  assert.deepEqual(optimized, reference);
+  assert.equal(orderedCallsWithSet, 1, "only D (sharing both B and C) needed orderedKeysOf");
+});
+
+test("multiple LinkView cards in one window share a single IntersectionObserver", async (t) => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { matchMedia: () => ({ matches: true }) },
+  });
+  t.after(() => {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete globalThis.window;
+  });
+
+  let createdObservers = 0;
+  let disconnected = 0;
+  const observed = new Set();
+  const ownerWindow = {
+    IntersectionObserver: class {
+      constructor(cb) {
+        createdObservers++;
+        this.cb = cb;
+      }
+      observe(el) { observed.add(el); }
+      unobserve(el) { observed.delete(el); }
+      disconnect() { disconnected++; }
+    },
+  };
+  const makeCard = (name) => {
+    const card = new LinkView({
+      fileEntity: { targetPath: `${name}.md`, linkText: name, sourcePath: "Note.md" },
+      getTitle: async () => name,
+      getPreview: async () => cardPreviewFixture,
+      onClick: async () => {},
+      app: {},
+    });
+    card.cardRef.current = { ownerDocument: { defaultView: ownerWindow } };
+    card.setState = (change) => {
+      const prev = card.state;
+      card.state = { ...card.state, ...(typeof change === "function" ? change(card.state, card.props) : change) };
+      card.componentDidUpdate(card.props, prev);
+    };
+    card.componentDidMount();
+    return card;
+  };
+  const c1 = makeCard("Card1");
+  const c2 = makeCard("Card2");
+  assert.equal(createdObservers, 1);
+  assert.equal(observed.size, 2);
+  c1.componentWillUnmount();
+  assert.equal(disconnected, 0, "observer stays active while another card remains");
+  assert.equal(observed.size, 1);
+  c2.componentWillUnmount();
+  assert.equal(disconnected, 1, "observer disconnects once the last card unmounts");
+});
+
+test("abandoned queued thumbnails are skipped before reading binary data", async () => {
+  let releaseFirst;
+  const fixture = createThumbnailFixture({
+    make: async (_data, type, width, height) => {
+      if (!releaseFirst) {
+        await new Promise((resolve) => { releaseFirst = resolve; });
+      }
+      return { type, width, height };
+    },
+  });
+  const first = fixture.thumbnails.acquire("img/photo.jpg", "app://photo.jpg");
+  const second = fixture.thumbnails.acquire("img/other.jpg", "app://other.jpg");
+  second.release();
+  await flushCardRead();
+  releaseFirst();
+  await first.ready;
+  await second.ready;
+  assert.deepEqual(fixture.reads, ["img/photo.jpg"]);
+  first.release();
+  fixture.thumbnails.dispose();
+});
+
+test("SeparatePaneView skips resolved events when no relevant metadata changed", async () => {
+  const note = new TFile("Note.md");
+  let resolvedHandler;
+  let gathers = 0;
+  const containerEl = { nodeType: 1, addClass() {}, addEventListener() {}, contains: () => true };
+  const app = {
+    workspace: { getLeaf: () => ({}), getActiveFile: () => note, on: () => ({}), activeLeaf: null },
+    metadataCache: {
+      on: (name, cb) => { if (name === "resolved") resolvedHandler = cb; return {}; },
+      getFileCache: () => null,
+    },
+    vault: { on: () => ({}), getAbstractFileByPath: () => null },
+  };
+  let relevant = false;
+  const plugin = {
+    whenWorkspaceLayoutReady: (cb) => cb(),
+    getEffectiveRefreshDelayMs: () => 0,
+    getRefreshDebounceMs: () => 0,
+    markRefreshStarted() {},
+    prepareLinksForFile: () => "related",
+    injectTwohopLinks() {},
+    consumeSeparatePaneMetadataRefresh: () => {
+      const value = relevant;
+      relevant = false;
+      return value;
+    },
+  };
+  const links = {
+    cancelActiveGather() {},
+    gatherTwoHopLinks: async () => {
+      gathers++;
+      return { links: [], newLinks: [], twoHopLinks: [], tagLinksList: [] };
+    },
+  };
+  const view = new SeparatePaneView({ app, containerEl }, plugin, links);
+  await view.onOpen();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(gathers, 1);
+
+  resolvedHandler();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(gathers, 1, "unrelated resolved event does not re-gather");
+
+  relevant = true;
+  resolvedHandler();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(gathers, 2, "relevant resolved event refreshes the side pane");
+  await view.onClose();
+});

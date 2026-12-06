@@ -91,18 +91,22 @@ export class CardThumbnails {
         refs: 0,
         ready: Promise.resolve(null),
       };
-      created.ready = this.enqueue(() => this.generate(file, originalUrl)).then(
-        ({ url, isBlob }) => {
-          if (this.disposed || this.entries.get(key) !== created) {
-            if (isBlob && url) this.env.revokeObjectUrl(url);
-            return this.disposed ? null : url;
-          }
-          created.url = url;
-          created.isBlob = isBlob;
-          this.prune();
-          return url;
+      created.ready = this.enqueue(async () => {
+        if (this.disposed || created.refs <= 0) {
+          if (this.entries.get(key) === created) this.entries.delete(key);
+          return { url: null, isBlob: false };
         }
-      );
+        return this.generate(file, originalUrl);
+      }).then(({ url, isBlob }) => {
+        if (this.disposed || this.entries.get(key) !== created) {
+          if (isBlob && url) this.env.revokeObjectUrl(url);
+          return this.disposed ? null : url;
+        }
+        created.url = url;
+        created.isBlob = isBlob;
+        this.prune();
+        return url;
+      });
       entry = created;
       this.entries.set(key, entry);
     }

@@ -107,9 +107,6 @@ class LinkComponent extends React.Component<
         <div
           className="twohop-links-twohop-header twohop-links-section-header twohop-links-box"
           onClick={async () => this.props.onClick(this.props.link.link)}
-          onMouseDown={async (event) =>
-            event.button == 0 && this.props.onClick(this.props.link.link)
-          }
         >
           {this.state.title}
         </div>

@@ -191,7 +191,7 @@ export class Links {
   ) {
     this.app = app;
     this.settings = settings;
-    this.linkIndex = new LinkIndex(app);
+    this.linkIndex = new LinkIndex(app, () => this.settings.showTagsLinks);
     this.cooperation = { ...DEFAULT_COOPERATION, ...cooperation };
   }
 
@@ -651,6 +651,7 @@ export class Links {
           .filter((path): path is string => path !== null),
         linkFrom,
         sourcesOf: (key) => this.linkIndex.sourcesOf(key),
+        outKeysOf: (path) => this.linkIndex.outKeysOf(path),
         orderedKeysOf: (path) => {
           const file = this.getFile(path);
           return file && file.extension === "md"
@@ -732,6 +733,7 @@ export class Links {
         .filter((path): path is string => path !== null),
       linkFrom,
       sourcesOf: () => [],
+      outKeysOf: (path) => this.linkIndex.outKeysOf(path),
       orderedKeysOf: (path) => {
         const target = this.getFile(path);
         return target && target.extension === "md"
@@ -764,6 +766,7 @@ export class Links {
       linkTo: [],
       linkFrom,
       sourcesOf: () => [],
+      outKeysOf: (path) => this.linkIndex.outKeysOf(path),
       orderedKeysOf: (path) => {
         const target = this.getFile(path);
         return target && target.extension === "md"
@@ -812,12 +815,10 @@ export class Links {
     if (!cache) {
       return [];
     }
-    const references = [...(cache.links ?? []), ...(cache.embeds ?? [])]
-      .slice()
-      .sort(
-        (a, b) =>
-          (a.position?.start?.offset ?? 0) - (b.position?.start?.offset ?? 0)
-      );
+    const references = [...(cache.links ?? []), ...(cache.embeds ?? [])].sort(
+      (a, b) =>
+        (a.position?.start?.offset ?? 0) - (b.position?.start?.offset ?? 0)
+    );
     const headwords: Headword[] = [];
     const seen = new Set<string>();
     for (const link of [

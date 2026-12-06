@@ -23,7 +23,7 @@ export function filterFileEntities(
   if (tokens.length === 0) return fileEntities;
 
   return fileEntities.filter((entity) =>
-    matchesTokens(buildCardSearchText(app, entity, includeBody), tokens)
+    matchesLowerTokens(buildCardSearchText(app, entity, includeBody), tokens)
   );
 }
 
@@ -38,7 +38,7 @@ export function filterTwoHopLinks(
 
   return twoHopLinks
     .map((link) => {
-      const sectionMatches = matchesTokens(
+      const sectionMatches = matchesLowerTokens(
         buildSectionSearchText(app, link.link),
         tokens
       );
@@ -46,7 +46,7 @@ export function filterTwoHopLinks(
       if (sectionMatches) return link;
 
       const fileEntities = link.fileEntities.filter((entity) =>
-        matchesTokens(buildCardSearchText(app, entity, includeBody), tokens)
+        matchesLowerTokens(buildCardSearchText(app, entity, includeBody), tokens)
       );
 
       return new TwohopLink(link.link, fileEntities);
@@ -69,7 +69,7 @@ export function filterPropertiesLinks(
       if (matchesTokens(sectionText, tokens)) return propertiesLinks;
 
       const fileEntities = propertiesLinks.fileEntities.filter((entity) =>
-        matchesTokens(buildCardSearchText(app, entity, includeBody), tokens)
+        matchesLowerTokens(buildCardSearchText(app, entity, includeBody), tokens)
       );
 
       return new PropertiesLinks(
@@ -123,20 +123,32 @@ export function buildFileEntitySearchText(
           ...(cache.embeds ?? []),
           ...getFrontmatterLinks(cache),
         ];
+        const resolvedMap = app.metadataCache.resolvedLinks?.[file.path];
 
-        for (const reference of references) {
-          const link = removeBlockReference(reference.link);
-          parts.push(link);
-          const resolved = app.metadataCache.getFirstLinkpathDest(
-            link,
-            file.path
-          );
-          if (resolved) {
-            parts.push(
-              resolved.path,
-              resolved.basename,
-              filePathToLinkText(resolved.path)
+        if (resolvedMap) {
+          for (let i = 0; i < references.length; i++) {
+            parts.push(removeBlockReference(references[i].link));
+          }
+          const targetPaths = Object.keys(resolvedMap);
+          for (let i = 0; i < targetPaths.length; i++) {
+            const targetPath = targetPaths[i];
+            parts.push(targetPath, filePathToLinkText(targetPath));
+          }
+        } else {
+          for (const reference of references) {
+            const link = removeBlockReference(reference.link);
+            parts.push(link);
+            const resolved = app.metadataCache.getFirstLinkpathDest(
+              link,
+              file.path
             );
+            if (resolved) {
+              parts.push(
+                resolved.path,
+                resolved.basename,
+                filePathToLinkText(resolved.path)
+              );
+            }
           }
         }
       }
@@ -149,9 +161,15 @@ export function buildFileEntitySearchText(
     .toLowerCase();
 }
 
+function matchesLowerTokens(lowerText: string, tokens: string[]): boolean {
+  for (let i = 0; i < tokens.length; i++) {
+    if (!lowerText.includes(tokens[i])) return false;
+  }
+  return true;
+}
+
 function matchesTokens(text: string, tokens: string[]): boolean {
-  const normalizedText = text.toLowerCase();
-  return tokens.every((token) => normalizedText.includes(token));
+  return matchesLowerTokens(text.toLowerCase(), tokens);
 }
 
 function resolveEntityFile(app: App, entity: FileEntity): TFile | null {
