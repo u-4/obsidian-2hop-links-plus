@@ -14,7 +14,7 @@ Cosense / Scrapbox に近づけるため、Cosense と同じ関連ページの�
 
 - Cosense と同じ関連ページの並べ方。Links（リンク先とリンク元）、本文のリンク順に並ぶ
   2-hop のまとまり（各ノートは最初のまとまりに1回だけ）、New Links
-- 並べ替えは Related、Modified、Created、Most linked、Title の5種類
+- 並べ替えはRelated、Ranked (PageRank)、Modified、Created、Most linked、Titleの6種類です。
 - 設定画面の既定ソートとは別に、現在の 2-hop 表示だけを一時的に
   並び替えられる、チェック付きのコンパクトなソートメニュー
 - タイトル、パス、別名、タグ、リンク、必要に応じて本文を対象にしたカード検索
@@ -40,7 +40,11 @@ Cosense / Scrapbox に近づけるため、Cosense と同じ関連ページの�
 `2hop-links-plus` を引き継ぐため、元の 2Hop Links Plus と同時にはインストールできず、
 置き換えとして動作します。導入前に既存プラグインフォルダをバックアップしてください。
 
-最新の公開版は `0.50.0` です。カードの画像はカードの大きさの縮小画像で表示し、
+[0.51.0](docs/releases/0.51.0.md)では、関連ノートの順番に`Ranked (PageRank)`を選べます。
+直接リンクしたノートを先に表示し、共通するリンクの珍しさや、ほかのノートからリンクをたどってそのノートに到達する確率を考慮します。
+日誌や指定したフォルダのノートを下位に表示できます。既定の並びは`Related`のままです。
+
+カードの画像はカードの大きさの縮小画像で表示し、
 ノートの作成・削除・名前の変更や同期で届いたノートでは、リンク表と計算結果を作り直さなくなりました。
 大きなノートの計算は途中で画面に処理を返し、本文検索の控えは端末内に残ります。タイトルバーのボタンが行き先を矢印で示すエレベーター風の丸いボタンになり、
 別パネル表示のときは押すと 2-hop リンクのパネルを出し入れします。
@@ -94,7 +98,7 @@ fixes.
 
 - Cosense's related-page order: Links (linked and linking notes), 2-hop groups in
   the note's link order with each note shown once, and New Links
-- Related, Modified, Created, Most linked, and Title sort orders
+- Related, Ranked (PageRank), Modified, Created, Most linked, and Title sort orders
 - A compact checked sort menu that temporarily reorders the current 2-hop view
   without changing the default sort order in settings
 - Card search across titles, paths, aliases, tags, links, and optionally note bodies
@@ -119,7 +123,12 @@ This is not an official release of the upstream project. It intentionally keeps
 the `2hop-links-plus` plugin ID, so it replaces the upstream plugin rather than
 installing alongside it. Back up your existing plugin directory before trying it.
 
-The latest release is `0.50.0`. Card images are shown as card-sized
+[0.51.0](docs/releases/0.51.0.md) adds the optional `Ranked (PageRank)` sort order.
+It prioritizes direct links, considers rare shared links and PageRank, and can
+lower the position of daily notes and notes in selected folders. The default
+remains `Related`.
+
+Card images are shown as card-sized
 thumbnails; creating, deleting or renaming notes, and notes arriving by sync,
 no longer rebuild the link index or empty the result cache; big gathers give
 the main thread back; and the body-search cache stays on the device between

@@ -5,7 +5,9 @@
 - This is a public community fork based on `2hop-links-plus` 0.37.0.
 - The Git history is rooted in the upstream `0.37.0` tag; local improvements are
   maintained on `main`.
-- Version `0.49.4` is the current release (popups re-checked under the pointer after a note opens; button kept round on Obsidian 1.13 macOS; title row hides about 0.75 s after the pointer leaves, detected from pointer moves, and at once on note scroll). The title-bar button
+- Version `0.51.0` adds the optional Ranked (PageRank) sort. Related remains the default.
+  See [the release notes](docs/releases/0.51.0.md) for ranking and settings.
+- Version `0.49.4` rechecks popups after opening a note and hides the title row when the pointer leaves or the note scrolls. The title-bar button
   (`scrollNavigation.ts`) switches icon by destination, has an elevator-style
   look (`--twohop-elevator-*`), and in side-pane mode reveals the 2-hop pane or
   restores the previous tab/collapsed sidebar (`togglePane` in `main.tsx`,
